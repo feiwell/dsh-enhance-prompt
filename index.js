@@ -175,19 +175,21 @@ function collapseDuplicatedParagraph(text) {
  * block, so deltas are only a fallback when that block never arrives.
  */
 async function collectText(stream) {
-  let text = ''
-  let sawBlock = false
+  const blocks = new Map()
+  let complete = false
   for await (const chunk of stream) {
-    if (chunk.type === 'block-end' && chunk.block?.type === 'text') {
-      text += chunk.block.text ?? ''
-      sawBlock = true
-    } else if (!sawBlock && chunk.type === 'text-delta') {
-      text += chunk.text ?? ''
-    } else if (chunk.type === 'finish' && (chunk.reason === 'error' || chunk.reason === 'aborted')) {
-      throw new Error(chunk.reason === 'aborted' ? '已取消' : '模型调用失败')
+    if (chunk.type === 'text-delta') {
+      blocks.set(chunk.index, (blocks.get(chunk.index) ?? '') + chunk.text)
+    } else if (chunk.type === 'block-end' && chunk.block.type === 'text') {
+      blocks.set(chunk.index, chunk.block.text)
+    } else if (chunk.type === 'finish') {
+      if (chunk.reason.kind !== 'stop') throw new Error(chunk.reason.failure?.message ?? `模型未完成改写（${chunk.reason.kind}）`)
+      complete = true
     }
   }
-	  return collapseDuplicatedParagraph(stripWrappingQuotes(text))
+  if (!complete) throw new Error('模型响应中断')
+  const text = [...blocks].sort(([a], [b]) => a - b).map(([, value]) => value).join('')
+  return collapseDuplicatedParagraph(stripWrappingQuotes(text))
 }
 
 /**
@@ -198,14 +200,7 @@ async function collectText(stream) {
 async function fastestEffort(ctx, selection, signal) {
   try {
     const info = await ctx.llm.resolveModelInfo(selection.provider, selection.model, signal)
-    const efforts = info?.reasoning?.efforts ?? []
-    const rank = { off: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 }
-    const fastest = efforts.reduce((best, effort) => {
-      const id = String(effort?.id ?? '')
-      if (!(id in rank)) return best
-      return best === undefined || rank[id] < rank[best] ? id : best
-    }, undefined)
-    return fastest
+    return info?.reasoning?.efforts?.[0]?.id
   } catch {
     return undefined
   }
@@ -214,6 +209,7 @@ async function fastestEffort(ctx, selection, signal) {
 async function executeEnhance(ctx, invocation) {
   const draft = invocation.rawInput.trim()
   if (draft.length === 0) return { kind: 'error', text: USAGE }
+  if (Buffer.byteLength(draft) > 48 * 1024) return { kind: 'error', status: 413, text: '提示词太长（上限 48 KB）' }
   if (invocation.signal.aborted) return { kind: 'error', text: '已取消' }
 
   const selection = ctx.agentDefaultModel.currentSelection()
@@ -227,6 +223,7 @@ async function executeEnhance(ctx, invocation) {
       provider: selection.provider,
       model: selection.model,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      purpose: 'enhance-prompt',
       system: SYSTEM_TEMPLATE,
       messages: [{ role: 'user', content: [{ type: 'text', text: renderUserPrompt(draft, invocation.mode) }] }],
       temperature: 0.2,

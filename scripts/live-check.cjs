@@ -64,8 +64,8 @@ async function* openaiStream({ system, messages, temperature, maxTokens, signal 
       }
     }
   }
-  yield { type: "block-end", block: { type: "text", text } };
-  yield { type: "finish", reason: "stop" };
+  yield { type: "block-end", index: 0, block: { type: "text", text } };
+  yield { type: "finish", reason: { kind: "stop" } };
 }
 
 function makeCtx() {

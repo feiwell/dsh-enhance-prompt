@@ -23,7 +23,9 @@ DeepSeek Harness 的输入栏插件：把你随手敲的草稿改写成一条更
 
 ## 安装
 
-只针对 **DeepSeek-Harness 桌面版**。装之前先**完全退出桌面版**，否则 `dsh` 会提示 profile 被应用独占。
+本地适配版面向 **DeepSeek Harness 桌面版 0.2.2-rc.5**。在「插件 → 添加插件」选择本项目目录即可；不要用远程仓库地址代替尚未发布的本地修改。若替换已安装的旧版，按插件管理器提示重启。
+
+下面的 Git 安装方式仅在仓库包含所需版本时适用。通过 CLI 修改 desktop profile 前先完全退出桌面版：
 
 ```sh
 dsh plugin --profile desktop add git+https://github.com/feiwell/dsh-enhance-prompt.git
@@ -88,26 +90,21 @@ dsh plugin --profile desktop add git+https://github.com/feiwell/dsh-enhance-prom
 
 ## 兼容性
 
-- 在 DSH `0.2.1-rc.2` 的桌面版实测通过（装进 desktop profile 后启动，前端模块图加载该插件、`/plugins/??dsh-enhance-prompt/client.js` 返回 200），`package.json` 的 `engines.dsh` 就是这个范围。
-- 图标按运行时 `dsh-client-ui-primitives` 的导出去取，新旧命名都覆盖；两套都取不到时退回内置 SVG，不会让输入栏消失。
-- Node ≥ 22.19.0，DeepSeek Harness 自带的 Node 已满足。
-- `package.json` 里的 `dsh.client.platform` 是 `web`：这个字段声明的是**客户端宿主的类型**，不是产品端。桌面版加载的也是 `web` 类型的 client 半区——已装的 `dsh-ssh-ops`、`dsh-purge-community` 都是这么声明的。
+- 插件 0.3.0 以 DSH Desktop `0.2.2-rc.5` 为适配基线；开发环境需要 Node ≥ 24.9，桌面应用自带运行时。
+- 客户端按发布包名注册，在会话输入栏加载。模式选择使用原生控件，图标随插件打包，不依赖宿主内部组件。
+- 仅在可编辑的普通文本草稿上改写。命令已被认领、带引用芯片或正在发送时不会替换；等待模型期间若编辑过草稿，即使改回相同文字，过期结果也不会写入。
+- 模型请求标记为 `enhance-prompt`，按块序号读取可见文本，只有正常结束才写回结果。原有 `/enhance` 命令和 HTTP 地址不变。
 
 ## 开发
 
 ```sh
-npm test              # 37 项：前端组件 16 项 + 服务端 21 项，无需启动 Harness
-npm run check:install # 安装后自检：manifest、/client 导出、补丁、宿主服务、图标、插槽
-npm run check:live    # 真实模型调用，验证改写质量（需 DEEPSEEK_API_KEY）
+npm test              # 无需模型凭据的前后端回归
+npm run check:install # 检查入口、模块 ID、补丁和展示资源
+npm pack --dry-run    # 检查发布清单，不发布
+npm run check:live    # 可选：真实模型改写检查（需 DEEPSEEK_API_KEY）
 ```
 
-前端用例用一个最小 hook shim 直接渲染插槽组件，覆盖图标回退、空输入、忙状态、改写成功、还原、报错不改稿、超长拒绝、模式记忆、卸载中止请求；服务端用例用假的 cordis 上下文覆盖参数、状态码、模式归一、去重、推理档位、命令与取消。
-
-`check:install` 会按 loader 的判断顺序检查安装结果；追加 app 目录还能核对图标与插槽是否存在于当前构建：
-
-```sh
-node scripts/check-install.cjs <插件目录> "<DeepSeek Harness>/resources/app/dsh"
-```
+可用 `node scripts/check-install.cjs <插件目录> <DSH安装目录>` 额外核对已安装的宿主包和编辑器接口。如果桌面应用打包在 ASAR 内，请用桌面自带的 Electron 运行时并设置 `ELECTRON_RUN_AS_NODE=1`，普通 Node 无法读取归档。此为静态检查，不等同于在桌面窗口里点击按钮。
 
 `check:live` 走插件自己的 route handler 打真实模型，断言 README 承诺的行为而不只是「接口有响应」：代码模式确实补上约束、中文进中文出、英文进英文出、提问被改写而不是被回答、结果没有引号与重复段落。
 

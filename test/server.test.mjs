@@ -23,8 +23,8 @@ function streamOf(chunks) {
 }
 
 const textChunks = (text) => [
-  { type: "block-end", block: { type: "text", text } },
-  { type: "finish", reason: "stop" },
+  { type: "block-end", index: 0, block: { type: "text", text } },
+  { type: "finish", reason: { kind: "stop" } },
 ];
 
 function makeCtx({ text = "改写结果", selection = { provider: "p", model: "m" }, efforts } = {}) {
@@ -232,7 +232,7 @@ test("an empty model answer is reported instead of wiping the draft", async () =
 });
 
 test("a failing stream answers 502 with the reason", async () => {
-  const ctx = makeCtx({ text: () => streamOf([{ type: "finish", reason: "error" }]) });
+  const ctx = makeCtx({ text: () => streamOf([{ type: 'text-delta', index: 0, text: 'partial' }, { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: 'provider failed' } } }]) });
   mod.apply(ctx);
   const { status, json } = await callRoute(ctx, { payload: { input: "x" } });
   assert.equal(status, 502);
@@ -255,11 +255,28 @@ test("wrapping quotes are stripped from the result", async () => {
   assert.equal(json.text, "请说明这段代码的主流程与边界。");
 });
 
+test('reads indexed delta and block-end once, in block order', async () => {
+  const ctx = makeCtx({text: () => streamOf([
+    {type:'text-delta', index:2, text:'后'}, {type:'reasoning-delta', index:1, text:'隐藏'},
+    {type:'text-delta', index:0, text:'前'}, {type:'block-end', index:0, block:{type:'text', text:'前'}},
+    {type:'finish', reason:{kind:'stop'}}
+  ])}); mod.apply(ctx);
+  assert.equal((await callRoute(ctx,{payload:{input:'x'}})).json.text,'前后');
+  assert.equal(ctx.seen.stream.purpose,'enhance-prompt');
+});
+for (const kind of ['aborted','max-tokens',null]) test(`rejects partial output on ${kind ?? 'missing finish'}`,async()=>{
+  const ctx=makeCtx({text:()=>streamOf([{type:'text-delta',index:0,text:'partial'},...(kind?[{type:'finish',reason:{kind}}]:[])])});
+  mod.apply(ctx); assert.equal((await callRoute(ctx,{payload:{input:'x'}})).status,502);
+});
+test('48 KiB draft limit is independent of the JSON body limit',async()=>{
+  const ctx=makeCtx(); mod.apply(ctx);assert.equal((await callRoute(ctx,{payload:{input:'x'.repeat(48*1024+1)}})).status,413);assert.equal(ctx.seen.stream,undefined);
+});
+
 test("the cheapest reasoning effort the model offers is used", async () => {
-  const ctx = makeCtx({ efforts: ["high", "low", "medium"] });
+  const ctx = makeCtx({ efforts: ["lightweight", "medium", "high"] });
   mod.apply(ctx);
   await callRoute(ctx, { payload: { input: "x" } });
-  assert.equal(ctx.seen.stream.reasoningEffort, "low");
+  assert.equal(ctx.seen.stream.reasoningEffort, "lightweight");
 });
 
 test("a model with no reasoning tiers sends no reasoningEffort", async () => {

@@ -1,126 +1,42 @@
-/**
- * Pre-flight checks for a published copy of this package.
- *
- * Point it at an installed package directory (a profile's node_modules, the
- * npm cache, or a tarball extracted anywhere) and it replays the parts of the
- * DSH loader that decide whether the bundle can actually mount:
- *
- *   node scripts/check-install.cjs <package-dir> [<dsh-app-dir>]
- *
- * Everything it inspects is the running installation, so a PASS here means the
- * manifest, the /client export, the bundle patch, the declared host services,
- * the icons and the composer slot all line up before a restart.
- */
-
-const fs = require("node:fs");
-const path = require("node:path");
-
-const pkgDir = path.resolve(process.argv[2] ?? process.cwd());
-const appDir = process.argv[3] ?? process.env.DSH_APP_DIR;
-
-let failed = 0;
-const ok = (label, detail = "") => console.log(`PASS ${label}${detail ? ` — ${detail}` : ""}`);
-const bad = (label, detail) => {
-  failed += 1;
-  console.error(`FAIL ${label} — ${detail}`);
-};
-
-if (!fs.existsSync(path.join(pkgDir, "package.json"))) {
-  console.error(`not a package directory: ${pkgDir}`);
-  process.exit(2);
-}
-
-// 1. manifest and client declaration
-const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
-const decl = pkg.dsh?.client;
-if (decl === undefined) bad("dsh.client declared", "missing dsh.client block");
-else if (decl.platform !== "web") bad("dsh.client.platform", `expected web, got ${decl.platform}`);
-else ok("dsh.client.platform", "web");
-
-const clientRel = pkg.exports?.["./client"];
-if (clientRel === undefined) bad("./client export", "no ./client export");
-else {
-  const clientPath = path.join(pkgDir, clientRel);
-  if (!fs.existsSync(clientPath)) bad("./client export resolves", clientPath);
-  else ok("./client export resolves", `${path.basename(clientPath)} ${fs.statSync(clientPath).size} bytes`);
-}
-
-// 2. bundle patch
-const patchRel = pkg.dsh?.bundle?.patch;
-if (patchRel === undefined) bad("dsh.bundle.patch declared", "missing");
-else {
-  const patchPath = path.join(pkgDir, patchRel);
-  if (!fs.existsSync(patchPath)) bad("bundle patch resolves", patchPath);
-  else {
-    const lines = fs.readFileSync(patchPath, "utf8").split("\n").map((l) => l.trim());
-    const hasInsert = lines.includes("- insert:");
-    const hasId = lines.some((l) => /^- id: \S+$/.test(l));
-    // A scoped name starts with "@", which YAML treats as a reserved indicator,
-    // so `name: "@scope/pkg"` is the correct spelling and must count as a match.
-    const unquote = (value) => value.replace(/^["']|["']$/g, "");
-    const names = lines
-      .filter((l) => l.startsWith("name:"))
-      .map((l) => unquote(l.slice("name:".length).trim()));
-    const hasName = names.includes(pkg.name);
-    if (hasInsert && hasId && hasName) ok("bundle patch inserts the plugin row", pkg.name);
-    else bad("bundle patch content", `insert=${hasInsert} id=${hasId} name=${hasName} (found: ${names.join(", ") || "none"})`);
-  }
-}
-
-// 3. engines
-const dshRange = pkg.engines?.dsh;
-if (dshRange === undefined) bad("engines.dsh declared", "market listings show this range");
-else ok("engines.dsh declared", dshRange);
-
+// Static package preflight. Does not install the plugin or call a model.
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
+const root = path.resolve(process.argv[2] ?? '.');
+const app = process.argv[3] ?? process.env.DSH_APP_DIR;
+const read = rel => fs.readFileSync(path.resolve(root, rel), 'utf8');
 (async () => {
-  // 4. host half loads and declares its services
-  const mod = await import(`file:///${path.join(pkgDir, "index.js").replace(/\\/g, "/")}`);
-  if (typeof mod.apply !== "function") bad("host half exports apply", typeof mod.apply);
-  else ok("host half exports apply");
-  const want = ["commands", "llm", "agentDefaultModel", "webServer"];
-  const missing = want.filter((s) => !(mod.inject ?? []).includes(s));
-  if (missing.length > 0) bad("host services declared", `missing ${missing.join(", ")}`);
-  else ok("host services declared", mod.inject.join(", "));
-
-  if (appDir === undefined) {
-    console.log("\n(skipping app-side checks: pass the dsh app directory to run them)");
-    console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
-    process.exitCode = failed === 0 ? 0 : 1;
-    return;
+  const pkg = JSON.parse(read('package.json'));
+  const decl = pkg.dsh.client;
+  assert.equal(decl.platform, 'web');
+  assert(decl.inject.includes('@deepseek-ai/dsh-client-ui-conversation'));
+  const patch = read(pkg.dsh.bundle.patch);
+  assert(patch.split(/\r?\n/).some(l => l.trim() === '- insert:'));
+  assert(patch.split(/\r?\n/).some(l => l.trim().replace(/^name:\s*['"]?|['"]$/g, '') === pkg.name));
+  assert(pkg.engines.dsh && pkg.engines.node);
+  for (const locale of ['zh','en']) {
+    const { meta } = JSON.parse(read(pkg.exports['./locale/*.json'].replace('*',locale)));
+    assert(meta.title && meta.description);
   }
-
-  // 5. the providers those services come from
-  const providers = {
-    commands: "@deepseek-ai/dsh-commands",
-    llm: "@deepseek-ai/dsh-llm",
-    agentDefaultModel: "@deepseek-ai/dsh-agent-default-model",
-    webServer: "@deepseek-ai/dsh-host-webserver",
-  };
-  for (const service of want) {
-    const probe = providers[service];
-    if (fs.existsSync(path.join(appDir, "node_modules", probe))) ok(`${service} provider shipped`, probe);
-    else bad(`${service} provider shipped`, `${probe} missing`);
-  }
-
-  // 6. icon names and the composer slot in the shipped frontend
-  const feDir = path.join(appDir, "node_modules/@deepseek-ai/dsh-web-frontend/dist/assets");
-  const feFile = fs.readdirSync(feDir).find((f) => /^index-.*\.js$/.test(f));
-  const feText = fs.readFileSync(path.join(feDir, feFile), "utf8");
-  const source = fs.readFileSync(path.join(pkgDir, clientRel), "utf8");
-  const names = [...source.matchAll(/pickIcon\(([^)]*)\)/g)]
-    .flatMap((m) => [...m[1].matchAll(/"([A-Za-z0-9]+)"/g)].map((n) => n[1]));
-  const present = names.filter((name) => feText.includes(name));
-  // Each pickIcon group only needs one live name; report the total instead.
-  if (present.length > 0) ok("icon candidates exist in the running build", `${present.length}/${names.length} present`);
-  else bad("icon candidates exist", "none of the fallback names are exported by this build");
-
-  const conv = fs.readFileSync(
-    path.join(appDir, "node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js"),
-    "utf8",
-  );
-  if (conv.includes('"conversation.input.right"')) ok("conversation.input.right slot exists");
-  else bad("conversation.input.right slot exists", "not found in the conversation bundle");
-
-  console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
-  process.exitCode = failed === 0 ? 0 : 1;
-})();
+  assert(read(pkg.exports['./icon']).includes('<svg'));
+  assert(read(pkg.exports['./purpose'].types).includes('LlmRequestPurposeMap'));
+  let def;
+  vm.runInNewContext(read(pkg.exports['./client']), { window: {__ModuleLoader__: {load(value){def=value;}}} });
+  assert.equal(def.id, pkg.name, 'loader id must match the package');
+  const client = def.factory(name => {assert.equal(name,'react'); return {};});
+  assert.equal(typeof client.apply,'function');
+  const host = await import(pathToFileURL(path.resolve(root,pkg.exports['.'])));
+  assert.equal(typeof host.apply,'function');
+  assert.deepEqual(host.inject, ['commands','llm','agentDefaultModel','webServer']);
+  console.log('PASS package resources, patch, Host and Client entry points');
+  if (app) {
+    const resolve = name => path.dirname(require.resolve('@deepseek-ai/'+name+'/package.json',{paths:[path.resolve(app)]}));
+    for (const name of ['dsh-commands','dsh-llm','dsh-agent-default-model','dsh-host-webserver','dsh-client-locale']) resolve(name);
+    const conv = resolve('dsh-client-ui-conversation');
+    const bundle = fs.readFileSync(path.join(conv,'lib/client.js'),'utf8');
+    for (const symbol of ['conversation.input.right','captureInsertion','insertText','draftRev']) assert(bundle.includes(symbol), 'missing composer feature: '+symbol);
+    console.log('PASS installed service packages and composer symbols (static, not live registration)');
+  } else console.log('SKIP installed DSH checks: no app directory supplied');
+})().catch(err => { console.error(err); process.exitCode=1; });
