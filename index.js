@@ -295,6 +295,16 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
+/**
+ * The route is admitted by the host before this handler runs. Re-check the
+ * admitted Peer as defence in depth: the rewrite spends the owner's model
+ * quota, so a missing, aborted, or non-owner Peer must never reach the model.
+ */
+function peerRejection(peer) {
+  if (peer === undefined || peer.signal?.aborted === true) return 401
+  return peer.principal?.kind === 'owner' ? undefined : 403
+}
+
 function apply(ctx) {
   ctx.commands.register({
     name: 'enhance',
@@ -308,7 +318,13 @@ function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/api/enhance-prompt',
-    handler: async (req, res) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      const rejected = peerRejection(peer)
+      if (rejected !== undefined) {
+        sendJson(res, rejected, { error: rejected === 401 ? '未通过宿主身份校验' : '只有宿主所有者可以增强提示词' })
+        return
+      }
       if (req.method !== 'POST') {
         sendJson(res, 405, { error: '只接受 POST' })
         return

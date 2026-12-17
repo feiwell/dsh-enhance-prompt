@@ -81,6 +81,8 @@ dsh plugin --profile desktop add git+https://github.com/feiwell/dsh-enhance-prom
 
 `mode` 只认 `work`、`code`、`design`，传别的按 `work` 处理。成功返回 `{ "text": "...", "mode": "work" }`；失败返回 `{ "error": "..." }`，状态码 400（空输入 / 请求格式不对）、413（超过 48 KB）、502（模型侧失败）、503（没有可用的默认模型）。
 
+该路由通过 `webServer` 声明 `auth: 'required'`，由宿主在进入 handler 前完成 Host/Origin 与会话凭据准入；handler 再确认收到的是未中止的 owner Peer。未认证、非 owner 或已取消的请求会在读取请求体和调用模型之前被拒绝；宿主认证服务不可用时，DSH 会返回 503，不会放行请求。
+
 ## 实现
 
 - 改写走你当前的默认模型，`temperature 0.2`、`maxTokens 800`；推理档位自动取该模型提供的最低档，避免高推理档把 30 秒耗在看不见的思考上。
@@ -90,8 +92,9 @@ dsh plugin --profile desktop add git+https://github.com/feiwell/dsh-enhance-prom
 
 ## 兼容性
 
-- 插件 0.4.0 以 DSH Desktop `0.3.0-rc.3` 为适配基线（`^0.3.0-rc.3`）；开发环境需要 Node `^24.22.3 || >=26.13.1`，桌面应用自带 Node 24.22.3 运行时。
-- 0.4.0 按 DSH 0.3.0 的版本约束更新声明，并已在 React 19 客户端运行时和当前输入栏接口上验证通过。三种模式、原地改写、恢复原文、`/enhance` 命令与 `POST /api/enhance-prompt` 接口均保持不变。
+- 插件 0.4.1 以 DSH Desktop `0.3.0-rc.3` 为适配基线（`^0.3.0-rc.3`）；开发环境需要 Node `^24.22.3 || >=26.13.1`，桌面应用自带 Node 24.22.3 运行时。
+- 0.4.x 按 DSH 0.3.0 的版本约束更新声明，并已在 React 19 客户端运行时和当前输入栏接口上验证通过。三种模式、原地改写、恢复原文、`/enhance` 命令与 `POST /api/enhance-prompt` 接口均保持不变。
+- 0.4.1 为改写路由显式声明 `auth: 'required'` 并校验已准入的 owner Peer，认证不可用或被拒时不会读取请求体、不会调用模型。
 - 客户端按发布包名注册，在会话输入栏加载。模式选择使用原生控件，图标随插件打包，不依赖宿主内部组件。
 - 仅在可编辑的普通文本草稿上改写。命令已被认领、带引用芯片或正在发送时不会替换；等待模型期间若编辑过草稿，即使改回相同文字，过期结果也不会写入。
 - 模型请求标记为 `enhance-prompt`，按块序号读取可见文本，只有正常结束才写回结果。原有 `/enhance` 命令和 HTTP 地址不变。

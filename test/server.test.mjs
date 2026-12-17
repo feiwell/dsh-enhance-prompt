@@ -79,6 +79,9 @@ function makeReq({ method = "POST", body = "" }) {
       (listeners[event] ??= []).push(fn);
       return this;
     },
+    readStarted() {
+      return (listeners.data?.length ?? 0) > 0;
+    },
     destroy() {
       destroyed = true;
     },
@@ -113,13 +116,15 @@ function makeRes() {
   return res;
 }
 
-async function callRoute(ctx, { method = "POST", payload } = {}) {
+const OWNER_PEER = { principal: { kind: "owner" }, signal: new AbortController().signal };
+
+async function callRoute(ctx, { method = "POST", payload, peer = OWNER_PEER } = {}) {
   const route = ctx.routes["/api/enhance-prompt"];
   assert.ok(route !== undefined, "route was not registered");
   const body = payload === undefined ? "" : typeof payload === "string" ? payload : JSON.stringify(payload);
   const req = makeReq({ method, body });
   const res = makeRes();
-  const done = route.handler(req, res);
+  const done = route.handler(req, res, peer === null ? undefined : peer);
   await req.start();
   await done;
   return { status: res.status, json: res.body === "" ? null : JSON.parse(res.body), headers: res.headers, req };
@@ -139,6 +144,44 @@ test("registers the /enhance command and exactly one route", () => {
   assert.deepEqual(Object.keys(ctx.registered), ["enhance"]);
   assert.deepEqual(Object.keys(ctx.routes), ["/api/enhance-prompt"]);
   assert.equal(ctx.routes["/api/enhance-prompt"].kind, "exact");
+  assert.equal(ctx.routes["/api/enhance-prompt"].auth, "required");
+});
+
+test("a request without an admitted Peer is rejected before any model call", async () => {
+  const ctx = makeCtx();
+  mod.apply(ctx);
+  const { status, json, req } = await callRoute(ctx, { payload: { input: "x" }, peer: null });
+  assert.equal(status, 401);
+  assert.match(json.error, /宿主身份/);
+  assert.equal(req.readStarted(), false, "the request body must not be read before authentication");
+  assert.equal(ctx.seen.stream, undefined, "the model must not be called without a host-authenticated Peer");
+});
+
+test("a non-owner Peer is rejected before any model call", async () => {
+  const ctx = makeCtx();
+  mod.apply(ctx);
+  const { status, json, req } = await callRoute(ctx, {
+    payload: { input: "x" },
+    peer: { principal: { kind: "guest" }, signal: new AbortController().signal },
+  });
+  assert.equal(status, 403);
+  assert.match(json.error, /所有者/);
+  assert.equal(req.readStarted(), false, "the request body must not be read before ownership is confirmed");
+  assert.equal(ctx.seen.stream, undefined, "only the host owner may spend the user's model quota");
+});
+
+test("an aborted owner Peer is rejected before any model call", async () => {
+  const ctx = makeCtx();
+  mod.apply(ctx);
+  const controller = new AbortController();
+  controller.abort();
+  const { status, req } = await callRoute(ctx, {
+    payload: { input: "x" },
+    peer: { principal: { kind: "owner" }, signal: controller.signal },
+  });
+  assert.equal(status, 401);
+  assert.equal(req.readStarted(), false);
+  assert.equal(ctx.seen.stream, undefined);
 });
 
 test("the request uses the documented model parameters", async () => {
