@@ -25,7 +25,10 @@ const read = rel => fs.readFileSync(path.resolve(root, rel), 'utf8');
   let def;
   vm.runInNewContext(read(pkg.exports['./client']), { window: {__ModuleLoader__: {load(value){def=value;}}} });
   assert.equal(def.id, pkg.name, 'loader id must match the package');
-  const client = def.factory(name => {assert.equal(name,'react'); return {};});
+  const client = def.factory(name => {
+    assert.ok(name === 'react' || name === '@deepseek-ai/dsh-client-ui-primitives/client', `unexpected client dependency: ${name}`);
+    return {};
+  });
   assert.equal(typeof client.apply,'function');
   const host = await import(pathToFileURL(path.resolve(root,pkg.exports['.'])));
   assert.equal(typeof host.apply,'function');
